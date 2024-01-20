@@ -1,5 +1,3 @@
-enable_testing()
-
 set(TEST_FILES basics.cpp mem.cpp loop.cpp vcall.cpp graphviz.cpp reductions.cpp array.cpp record.cpp)
 
 add_executable(test_half half.cpp)
