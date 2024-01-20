@@ -14,6 +14,16 @@ project(drjit-core
 #  Optional features available to users
 # ----------------------------------------------------------
 
+set(_drjit_core_standalone OFF)
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(_drjit_core_standalone ON)
+endif()
+option(DRJIT_CORE_INSTALL "Install Dr.Jit-Core and its CMake package?" ${_drjit_core_standalone})
+option(DRJIT_USE_SYSTEM_NANOTHREAD "Use an installed nanothread?" OFF)
+option(DRJIT_USE_SYSTEM_LZ4 "Use an installed LZ4?" OFF)
+option(DRJIT_USE_SYSTEM_XXHASH "Use an installed xxHash?" OFF)
+option(DRJIT_USE_SYSTEM_ROBIN_MAP "Use an installed robin-map?" OFF)
+
 option(DRJIT_DYNAMIC_LLVM "Resolve LLVM dynamically at run time?" ON)
 option(DRJIT_CORE_ENABLE_TESTS "Build Dr.Jit-Core test suite?" OFF)
 
@@ -37,7 +47,9 @@ endif()
 #  Check if submodules have been checked out, or fail early
 # ----------------------------------------------------------
 
-if (NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/ext/nanothread/ext/cmake-defaults")
+set(DRJIT_CMAKE_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/ext/nanothread/ext/cmake-defaults"
+    CACHE PATH "Directory containing the Mitsuba cmake-defaults project")
+if (NOT EXISTS "${DRJIT_CMAKE_DEFAULTS}/CMakeLists.txt")
   message(FATAL_ERROR "The Dr.Jit-Core dependencies are missing! "
     "You probably did not clone the project with --recursive. It is possible to recover "
     "by invoking\n$ git submodule update --init --recursive")
@@ -47,7 +59,7 @@ endif()
 #  Build defaults for projects by the Realistic Graphics Lab
 # ----------------------------------------------------------
 
-include(ext/nanothread/ext/cmake-defaults/CMakeLists.txt)
+include("${DRJIT_CMAKE_DEFAULTS}/CMakeLists.txt")
 
 # ----------------------------------------------------------
 #  Print a few messages explaining what will be compiled
@@ -83,8 +95,12 @@ endif()
 #  Build the nanothread library
 # ----------------------------------------------------------
 
-add_subdirectory(ext/nanothread)
-mark_as_advanced(NANOTHREAD_ENABLE_TESTS NANOTHREAD_STATIC)
+if (DRJIT_USE_SYSTEM_NANOTHREAD)
+  find_package(nanothread CONFIG REQUIRED)
+else()
+  add_subdirectory(ext/nanothread)
+  mark_as_advanced(NANOTHREAD_ENABLE_TESTS NANOTHREAD_STATIC)
+endif()
 
 # Tool to embed binary blobs (compressed PTX kernels, the Metal metallib)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2c.cmake)
@@ -261,11 +277,6 @@ add_library(
   src/nvtx_api.h src/nvtx_api.cpp
   src/profile.h src/profile.cpp
 
-  # LZ4 compression library & XXHash hash function
-  ext/lz4/lz4.h ext/lz4/lz4.c
-  ext/lz4/lz4hc.h ext/lz4/lz4hc.c
-  ext/lz4/xxhash.h
-
   # LZ4 kernel-cache dictionaries (CUDA PTX kernels are added under
   # DRJIT_CUDA_FILES so they are only compiled with the CUDA backend)
   resources/kernels.h
@@ -277,11 +288,41 @@ target_include_directories(drjit-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 target_compile_features(drjit-core PUBLIC cxx_std_17)
 
-target_include_directories(drjit-core PRIVATE
-  ext/nanothread/include
-  ext/robin_map/include
-  ext/lz4
-)
+if (DRJIT_USE_SYSTEM_ROBIN_MAP)
+  find_package(tsl-robin-map CONFIG REQUIRED)
+  target_link_libraries(drjit-core PRIVATE tsl::robin_map)
+else()
+  target_include_directories(drjit-core PRIVATE ext/robin_map/include)
+endif()
+
+# LZ4 and xxHash share a source directory. Stage only selected headers so a
+# bundled library cannot shadow the other one's installed headers.
+set(_drjit_private_includes "${CMAKE_CURRENT_BINARY_DIR}/drjit-private")
+if (DRJIT_USE_SYSTEM_LZ4)
+  find_package(lz4 CONFIG QUIET)
+  if (TARGET LZ4::lz4)
+    target_link_libraries(drjit-core PRIVATE LZ4::lz4)
+  else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
+    target_link_libraries(drjit-core PRIVATE PkgConfig::LZ4)
+  endif()
+else()
+  target_sources(drjit-core PRIVATE ext/lz4/lz4.c ext/lz4/lz4hc.c)
+  target_compile_definitions(drjit-core PRIVATE -DLZ4LIB_VISIBILITY=)
+  foreach(_header lz4.h lz4hc.h)
+    configure_file("ext/lz4/${_header}" "${_drjit_private_includes}/${_header}" COPYONLY)
+  endforeach()
+endif()
+
+if (DRJIT_USE_SYSTEM_XXHASH)
+  find_package(xxHash CONFIG REQUIRED)
+  target_link_libraries(drjit-core PRIVATE xxHash::xxhash)
+else()
+  # src/hash.h requests XXH_INLINE_ALL. The bundled copy is header only.
+  configure_file(ext/lz4/xxhash.h "${_drjit_private_includes}/xxhash.h" COPYONLY)
+endif()
+target_include_directories(drjit-core PRIVATE "${_drjit_private_includes}")
 
 if (MSVC)
   # C24127 conditional expression is constant (a few in robin_hash.h)
@@ -328,7 +369,6 @@ if (NOT MSVC)
     "-fassociative-math;-fno-signed-zeros;-fno-trapping-math")
 endif()
 
-target_compile_definitions(drjit-core PRIVATE -DLZ4LIB_VISIBILITY=)
 
 target_include_directories(drjit-core
   PUBLIC
@@ -435,4 +475,27 @@ set_target_properties(drjit-core PROPERTIES INTERPROCEDURAL_OPTIMIZATION_DEBUG  
 
 if (DRJIT_CORE_ENABLE_TESTS)
   add_subdirectory(tests)
+endif()
+
+if (DRJIT_CORE_INSTALL)
+  set(_drjit_core_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/drjit-core")
+  if (NOT DRJIT_USE_SYSTEM_NANOTHREAD AND NOT NANOTHREAD_STATIC)
+    install(TARGETS nanothread
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    if (APPLE)
+      set_property(TARGET drjit-core APPEND PROPERTY INSTALL_RPATH "@loader_path")
+    elseif (UNIX)
+      set_property(TARGET drjit-core APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+    endif()
+  endif()
+  install(TARGETS drjit-core EXPORT drjit-core-targets
+          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+  install(DIRECTORY include/drjit-core DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+  install(FILES drjit-core-config.cmake DESTINATION "${_drjit_core_cmake_dir}")
+  install(EXPORT drjit-core-targets
+          FILE drjit-core-targets.cmake DESTINATION "${_drjit_core_cmake_dir}")
 endif()
