@@ -290,6 +290,25 @@ target_compile_features(drjit-core PUBLIC cxx_std_17)
 
 if (DRJIT_USE_SYSTEM_ROBIN_MAP)
   find_package(tsl-robin-map CONFIG REQUIRED)
+  # Upstream 1.4.1 and Mitsuba's patched copy share the same version.
+  include(CMakePushCheckState)
+  include(CheckCXXSourceCompiles)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES tsl::robin_map)
+  unset(DRJIT_HAS_EMPLACE_HASH CACHE)
+  check_cxx_source_compiles([=[
+    #include <tsl/robin_map.h>
+    int main() {
+      tsl::robin_map<int, int> values;
+      values.try_emplace_hash(1, 1, 1);
+    }
+  ]=] DRJIT_HAS_EMPLACE_HASH)
+  cmake_pop_check_state()
+  if (NOT DRJIT_HAS_EMPLACE_HASH)
+    message(FATAL_ERROR "The selected robin-map lacks try_emplace_hash. Install "
+      "mitsuba-renderer/robin-map at the ext/robin_map revision or set "
+      "DRJIT_USE_SYSTEM_ROBIN_MAP=OFF.")
+  endif()
   target_link_libraries(drjit-core PRIVATE tsl::robin_map)
 else()
   target_include_directories(drjit-core PRIVATE ext/robin_map/include)
@@ -481,7 +500,7 @@ endif()
 if (DRJIT_CORE_INSTALL)
   set(_drjit_core_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/drjit-core")
   if (NOT DRJIT_USE_SYSTEM_NANOTHREAD AND NOT NANOTHREAD_STATIC)
-    install(TARGETS nanothread
+    install(TARGETS nanothread EXPORT drjit-core-targets
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
             LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
             ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
