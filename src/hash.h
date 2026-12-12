@@ -17,6 +17,12 @@
 #include <tsl/robin_map.h>
 #include <drjit-core/jit.h>
 #include <drjit-core/hash.h>
+// Hash inputs include uint32_t arrays such as the OptiX pipeline options.
+// Reading them through uint64_t* can break strict aliasing under GCC and
+// reuse callable modules across incompatible pipelines. Use memcpy loads.
+#ifndef XXH_FORCE_MEMORY_ACCESS
+#  define XXH_FORCE_MEMORY_ACCESS 0
+#endif
 #define XXH_INLINE_ALL
 #include <xxhash.h>
 
