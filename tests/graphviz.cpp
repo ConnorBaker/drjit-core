@@ -1,11 +1,18 @@
 #include "test.h"
 #include <cstring>
+#include <string>
 
 TEST_CUDA_FP32(01_graphviz) {
     if (jit_flag(JitFlag::ForceOptiX))
         return;
 
-    Float r = linspace<Float>(0, 1, 11);
+    // Sequence node creation explicitly. Argument evaluation order differs
+    // between compilers, and the graph includes the assigned variable IDs.
+    Float r;
+    {
+        Float counter(UInt32::counter(11));
+        r = counter * Float(.1f);
+    }
     set_label(r, "r");
     jit_prefix_push(Backend, "Scope 1");
     Float a = r + 1;
@@ -31,43 +38,44 @@ TEST_CUDA_FP32(01_graphviz) {
     jit_prefix_pop(Backend);
     Float g = Float::steal(jit_var_call_input(f.index()));
 
-    scatter_reduce(ReduceOp::Add, f, Float(4), UInt32(0));
+    {
+        UInt32 index(0);
+        scatter_reduce(ReduceOp::Add, f, Float(4), index);
+    }
 
-    char *str = strdup(jit_var_graphviz());
-    char *p = strstr(str, "Literal: 0x");
-    jit_assert(p);
-    p += 20;
-    char *p2 = strstr(p, "|");
-    jit_assert(p2);
-    memset(p, '0', p2-p);
+    // The allocation address and its number of hex digits are device specific.
+    std::string graph(jit_var_graphviz());
+    const char prefix[] = "Literal: 0x";
+    size_t begin = graph.find(prefix);
+    jit_assert(begin != std::string::npos);
+    begin += sizeof(prefix) - 1;
+    size_t end = graph.find_first_not_of("0123456789abcdefABCDEF", begin);
+    jit_assert(end != std::string::npos && end > begin && graph[end] == '|');
+    graph.replace(begin, end - begin, "0");
+    const char *str = graph.c_str();
 
     const char *ref = R"(digraph {
     rankdir=TB;
-    graph [fontname=Consolas];
-    node [shape=record fontname=Consolas];
-    edge [fontname=Consolas];
-    1 [label="{counter|{Type: cuda u32|Size: 11}|{r1|Refs: 1}}}"];
-    2 [label="{cast|{Type: cuda f32|Size: 11}|{r2|Refs: 1}}}"];
-    3 [label="{Literal: 0.1|{Type: cuda f32|Size: 1}|{r3|Refs: 1}}}" fillcolor=gray90 style=filled];
+    graph [dpi=50 fontname="Ubuntu Mono"];
+    node [shape=record fontname="Ubuntu Mono"];
+    edge [fontname="Ubuntu Mono"];
+    1 [label="{counter|{Type: CUDA u32|Size: 11}|{r1|Refs: 1}}}"];
+    2 [label="{cast|{Type: CUDA f32|Size: 11}|{r2|Refs: 1}}}"];
+    3 [label="{Literal: 0.1|{Type: CUDA f32|Size: 1}|{r3|Refs: 1}}}" fillcolor=gray90 style=filled];
+    4 [label="{Label: \"r\"|mul|{Type: CUDA f32|Size: 11}|{r4|Refs: 4}}}" fillcolor=wheat style=filled];
     subgraph cluster_5615eefd04289ffb {
         label="Scope 1";
         color=gray95;
         style=filled;
-        4 [label="{Literal: 1|{Type: cuda f32|Size: 1}|{r4|Refs: 1}}}" fillcolor=gray90 style=filled];
-    }
-    5 [label="{Label: \"r\"|mul|{Type: cuda f32|Size: 11}|{r5|Refs: 4}}}" fillcolor=wheat style=filled];
-    subgraph cluster_5615eefd04289ffb {
-        label="Scope 1";
-        color=gray95;
-        style=filled;
-        6 [label="{Label: \"a\"|add|{Type: cuda f32|Size: 11}|{r6|Refs: 3}}}" fillcolor=wheat style=filled];
+        5 [label="{Literal: 1|{Type: CUDA f32|Size: 1}|{r5|Refs: 1}}}" fillcolor=gray90 style=filled];
+        6 [label="{Label: \"a\"|add|{Type: CUDA f32|Size: 11}|{r6|Refs: 3}}}" fillcolor=wheat style=filled];
     }
     subgraph cluster_6e8749cac8a1b5f3 {
         label="Scope 2";
         color=gray95;
         style=filled;
-        7 [label="{Literal: 2|{Type: cuda f32|Size: 1}|{r7|Refs: 1}}}" fillcolor=gray90 style=filled];
-        8 [label="{Label: \"b\"|add|{Type: cuda f32|Size: 11}|{r8|Refs: 2}}}" fillcolor=wheat style=filled];
+        7 [label="{Literal: 2|{Type: CUDA f32|Size: 1}|{r7|Refs: 1}}}" fillcolor=gray90 style=filled];
+        8 [label="{Label: \"b\"|add|{Type: CUDA f32|Size: 11}|{r8|Refs: 2}}}" fillcolor=wheat style=filled];
     }
     subgraph cluster_6e8749cac8a1b5f3 {
         label="Scope 2";
@@ -77,14 +85,14 @@ TEST_CUDA_FP32(01_graphviz) {
             label="Nested scope";
             color=gray95;
             style=filled;
-            9 [label="{Literal: 3|{Type: cuda f32|Size: 1}|{r9|Refs: 1}}}" fillcolor=gray90 style=filled];
-            10 [label="{Label: \"c\"|add|{Type: cuda f32|Size: 11}|{r10|Refs: 1}}}" fillcolor=wheat style=filled];
-            11 [label="{Literal: 4|{Type: cuda f32|Size: 1}|{r11|Refs: 2}}}" fillcolor=gray90 style=filled];
-            12 [label="{add|{Type: cuda f32|Size: 11}|{r12|Refs: 1}}}"];
+            9 [label="{Literal: 3|{Type: CUDA f32|Size: 1}|{r9|Refs: 1}}}" fillcolor=gray90 style=filled];
+            10 [label="{Label: \"c\"|add|{Type: CUDA f32|Size: 11}|{r10|Refs: 1}}}" fillcolor=wheat style=filled];
+            11 [label="{Literal: 4|{Type: CUDA f32|Size: 1}|{r11|Refs: 2}}}" fillcolor=gray90 style=filled];
+            12 [label="{add|{Type: CUDA f32|Size: 11}|{r12|Refs: 1}}}"];
         }
     }
-    13 [label="{Literal: 5|{Type: cuda f32|Size: 1}|{r13|Refs: 1}}}" fillcolor=gray90 style=filled];
-    14 [label="{Label: \"e\"|add|{Type: cuda f32|Size: 11}|{r14|Refs: 1}}}" fillcolor=wheat style=filled];
+    13 [label="{Literal: 5|{Type: CUDA f32|Size: 1}|{r13|Refs: 1}}}" fillcolor=gray90 style=filled];
+    14 [label="{Label: \"e\"|add|{Type: CUDA f32|Size: 11}|{r14|Refs: 1}}}" fillcolor=wheat style=filled];
     subgraph cluster_6e8749cac8a1b5f3 {
         label="Scope 2";
         color=gray95;
@@ -93,28 +101,28 @@ TEST_CUDA_FP32(01_graphviz) {
             label="Nested scope";
             color=gray95;
             style=filled;
-            15 [label="{Literal: 6|{Type: cuda f32|Size: 1}|{r15|Refs: 1}}}" fillcolor=gray90 style=filled];
-            16 [label="{add|{Type: cuda f32|Size: 11}|{r16|Refs: 1}}}"];
+            15 [label="{Literal: 6|{Type: CUDA f32|Size: 1}|{r15|Refs: 1}}}" fillcolor=gray90 style=filled];
+            16 [label="{add|{Type: CUDA f32|Size: 11}|{r16|Refs: 1}}}"];
         }
     }
-    17 [label="{bitcast|{Type: cuda f32|Size: 1}|{r17|Refs: 1}}}" fillcolor=yellow style=filled];
-    18 [label="{Literal: 0|{Type: cuda u32|Size: 1}|{r18|Refs: 1}}}" fillcolor=gray90 style=filled];
-    19 [label="{Literal: 1|{Type: cuda bool|Size: 1}|{r19|Refs: 1}}}" fillcolor=gray90 style=filled];
-    20 [label="{Evaluated (dirty)|{Type: cuda f32|Size: 11}|{r20|Refs: 1}}}" fillcolor=salmon style=filled];
-    21 [label="{Literal: 0x302000000|{Type: cuda ptr|Size: 1}|{r21|Refs: 1}}}" fillcolor=gray90 style=filled];
-    22 [label="{scatter|{Type: cuda void |Size: 1}|{r22|Refs: 1}}}"];
+    17 [label="{call_input|{Type: CUDA f32|Size: 1}|{r17|Refs: 1}}}" fillcolor=yellow style=filled];
+    18 [label="{Literal: 0|{Type: CUDA u32|Size: 1}|{r18|Refs: 1}}}" fillcolor=gray90 style=filled];
+    19 [label="{Literal: 1|{Type: CUDA bool|Size: 1}|{r19|Refs: 1}}}" fillcolor=gray90 style=filled];
+    20 [label="{Evaluated (dirty)|{Type: CUDA f32|Size: 11}|{r20|Refs: 1}}}" fillcolor=salmon style=filled];
+    21 [label="{Literal: 0x0|{Type: CUDA ptr|Size: 1}|{r21|Refs: 1}}}" fillcolor=gray90 style=filled];
+    22 [label="{scatter|{Type: CUDA void |Size: 1}|{r22|Refs: 1}}}"];
     1 -> 2;
-    2 -> 5 [label=" 1"];
-    3 -> 5 [label=" 2"];
-    5 -> 6 [label=" 1"];
-    4 -> 6 [label=" 2"];
-    5 -> 8 [label=" 1"];
+    2 -> 4 [label=" 1"];
+    3 -> 4 [label=" 2"];
+    4 -> 6 [label=" 1"];
+    5 -> 6 [label=" 2"];
+    4 -> 8 [label=" 1"];
     7 -> 8 [label=" 2"];
     8 -> 10 [label=" 1"];
     9 -> 10 [label=" 2"];
     6 -> 12 [label=" 1"];
     11 -> 12 [label=" 2"];
-    5 -> 14 [label=" 1"];
+    4 -> 14 [label=" 1"];
     13 -> 14 [label=" 2"];
     6 -> 16 [label=" 1"];
     15 -> 16 [label=" 2"];
